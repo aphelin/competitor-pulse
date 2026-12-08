@@ -1,0 +1,121 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-competitor_pulse}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-competitor_pulse}
+      POSTGRES_DB: ${POSTGRES_DB:-competitor_pulse}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-competitor_pulse} -d ${POSTGRES_DB:-competitor_pulse}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  listing-source:
+    image: node:22-alpine
+    user: "node"
+    working_dir: /app
+    command: ["node", "/app/listing-source-server.mjs"]
+    environment:
+      PORT: 4002
+      SEED: ${LISTING_SOURCE_SEED:-42}
+    volumes:
+      - ./files/listing-source:/app:ro
+    ports:
+      - "127.0.0.1:${LISTING_SOURCE_PORT:-4002}:4002"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4002/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mock-llm:
+    image: python:3.12-alpine
+    user: "65534:65534"
+    working_dir: /app
+    command: ["python3", "/app/mock-llm-server.py"]
+    environment:
+      PORT: 4001
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ./files/mock-llm:/app:ro
+    ports:
+      - "127.0.0.1:${MOCK_LLM_PORT:-4001}:4001"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4001/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      NODE_ENV: production
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-competitor_pulse}:${POSTGRES_PASSWORD:-competitor_pulse}@postgres:5432/${POSTGRES_DB:-competitor_pulse}?schema=public
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      LISTING_SOURCE_BASE_URL: ${LISTING_SOURCE_BASE_URL:-http://listing-source:4002}
+      MOCK_LLM_BASE_URL: ${MOCK_LLM_BASE_URL:-http://mock-llm:4001/v1}
+      POLL_INTERVAL_SECONDS: ${POLL_INTERVAL_SECONDS:-30}
+      RATE_LIMIT_RPS: ${RATE_LIMIT_RPS:-4.5}
+      LLM_PROVIDER: ${LLM_PROVIDER:-mock}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-mock-api-key}
+      LLM_MODEL: ${LLM_MODEL:-mock-llm}
+      LLM_DAILY_CAP: ${LLM_DAILY_CAP:-2000}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:-3000}:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      listing-source:
+        condition: service_healthy
+      mock-llm:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>r.json()).then(d=>process.exit(d.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-5173}:8080"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  postgres_data:

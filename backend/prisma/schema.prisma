@@ -1,0 +1,117 @@
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "debian-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum PollStatus {
+  OK
+  INCOMPLETE
+  NOT_FOUND
+  ERROR
+  TIMEOUT
+}
+
+enum SummaryStatus {
+  INITIAL_SNAPSHOT
+  NO_CHANGE
+  PENDING
+  READY
+  CACHED
+  FLAPPING_SUPPRESSED
+  CAP_REACHED
+  FAILED
+  INVALID_OUTPUT
+  POLL_FAILED
+  INCOMPLETE_LISTING
+  DELISTED
+  RELISTED_UNCHANGED
+  NOT_FOUND
+}
+
+model Competitor {
+  id                   String          @id
+  createdAt            DateTime        @default(now()) @map("created_at")
+  trackedAt            DateTime        @default(now()) @map("tracked_at")
+  deletedAt            DateTime?       @map("deleted_at")
+  nextPollAt           DateTime        @default(now()) @map("next_poll_at")
+  lastPolledAt         DateTime?       @map("last_polled_at")
+  lastPollStatus       PollStatus?     @map("last_poll_status")
+  consecutiveNotFound  Int             @default(0) @map("consecutive_not_found")
+  consecutiveUnchanged Int             @default(0) @map("consecutive_unchanged")
+  isCurrentlyDelisted  Boolean         @default(false) @map("is_currently_delisted")
+  lastValidVersionId   String?         @map("last_valid_version_id")
+  lastValidVersion     ListingVersion? @relation("CompetitorLastValid", fields: [lastValidVersionId], references: [id])
+  snapshots            PollSnapshot[]
+
+  @@index([deletedAt, nextPollAt])
+  @@map("competitors")
+}
+
+model ListingVersion {
+  id                String         @id @default(uuid())
+  contentHash       String         @unique @map("content_hash")
+  title             String
+  tagline           String
+  priceDisplay      String         @map("price_display")
+  priceCanonical    Json           @map("price_canonical")
+  description       String
+  createdAt         DateTime       @default(now()) @map("created_at")
+  competitorsLatest Competitor[]   @relation("CompetitorLastValid")
+  snapshotsCurrent  PollSnapshot[] @relation("SnapshotCurrentVersion")
+  snapshotsPrevious PollSnapshot[] @relation("SnapshotPreviousVersion")
+
+  @@map("listing_versions")
+}
+
+model PollSnapshot {
+  id                String          @id @default(uuid())
+  competitorId      String          @map("competitor_id")
+  competitor        Competitor      @relation(fields: [competitorId], references: [id], onDelete: Cascade)
+  fetchedAt         DateTime        @default(now()) @map("fetched_at")
+  pollStatus        PollStatus      @map("poll_status")
+  versionId         String?         @map("version_id")
+  version           ListingVersion? @relation("SnapshotCurrentVersion", fields: [versionId], references: [id])
+  previousVersionId String?         @map("previous_version_id")
+  previousVersion   ListingVersion? @relation("SnapshotPreviousVersion", fields: [previousVersionId], references: [id])
+  partialPayload    Json?           @map("partial_payload")
+  changed           Boolean         @default(false)
+  changeTypes       String[]        @default([]) @map("change_types")
+  summary           String?
+  summaryStatus     SummaryStatus   @map("summary_status")
+  summaryReason     String?         @map("summary_reason")
+  errorMessage      String?         @map("error_message")
+  httpStatus        Int?            @map("http_status")
+  latencyMs         Int?            @map("latency_ms")
+
+  @@index([competitorId, fetchedAt(sort: Desc)])
+  @@index([competitorId, changed, fetchedAt(sort: Desc)])
+  @@index([summaryStatus, fetchedAt])
+  @@map("poll_snapshots")
+}
+
+model SummaryCache {
+  id        String   @id @default(uuid())
+  fromHash  String   @map("from_hash")
+  toHash    String   @map("to_hash")
+  summary   String
+  provider  String
+  model     String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@unique([fromHash, toHash, provider, model])
+  @@map("summary_cache")
+}
+
+model DailyLlmUsage {
+  usageDate String   @id @map("usage_date")
+  usedCount Int      @default(0) @map("used_count")
+  dailyCap  Int      @map("daily_cap")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("daily_llm_usage")
+}
